@@ -1,0 +1,140 @@
+name: Build OrangeFox (OnePlus 13R / Ace 5)
+
+on:
+  workflow_dispatch:
+    inputs:
+      fox_branch:
+        description: "OrangeFox source branch"
+        required: true
+        default: "12.1"
+        type: choice
+        options:
+          - "12.1"
+          - "14.1"
+      tree_url:
+        description: "Device tree GitHub URL"
+        required: true
+        default: "https://github.com/SakuraKyuo/device_oneplus_giulia-TWRP.git"
+        type: string
+      tree_branch:
+        description: "Device tree branch"
+        required: true
+        default: "android-12.1"
+        type: string
+      device_path:
+        description: "Device path inside source tree"
+        required: true
+        default: "device/oneplus/giulia"
+        type: string
+      device_name:
+        description: "Device codename (matches twrp_<name>.mk)"
+        required: true
+        default: "giulia"
+        type: string
+      maintainer:
+        description: "Your maintainer name"
+        required: true
+        default: "Unofficial"
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker system prune -af || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick jq lib32ncurses-dev lib32readline-dev \
+            lib32z1-dev libelf-dev liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev \
+            libxml2 libxml2-utils lz4 lzop pngcrush python3 python-is-python3 rsync \
+            schedtool squashfs-tools xsltproc zip zlib1g-dev zstd
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+x /usr/local/bin/repo
+          git config --global user.name "OrangeFox Builder"
+          git config --global user.email "builder@users.noreply.github.com"
+          git config --global color.ui false
+
+      - name: Sync OrangeFox source
+        run: |
+          git clone https://gitlab.com/OrangeFox/sync.git ~/fox_sync
+          cd ~/fox_sync
+          ./orangefox_sync.sh --branch "${{ inputs.fox_branch }}" --path ~/fox
+
+      - name: Clone device tree
+        run: |
+          mkdir -p "$(dirname "$HOME/fox/${{ inputs.device_path }}")"
+          git clone --depth=1 -b "${{ inputs.tree_branch }}" "${{ inputs.tree_url }}" "$HOME/fox/${{ inputs.device_path }}"
+
+      - name: Compile OrangeFox Recovery
+        shell: bash
+        run: |
+          set -o pipefail
+          cd ~/fox
+
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export FOX_ARCH=arm64
+          export OF_MAINTAINER="${{ inputs.maintainer }}"
+          export TARGET_DEVICE_ALT="giulia,giuliac,OP5D2BL1,OP5D3BL1"
+          export FOX_VIRTUAL_AB_DEVICE=1
+          export OF_AB_DEVICE_WITH_RECOVERY_PARTITION=1
+          export FOX_RECOVERY_SYSTEM_PARTITION="/dev/block/mapper/system"
+          export FOX_RECOVERY_VENDOR_PARTITION="/dev/block/mapper/vendor"
+          export OF_SCREEN_H=2780
+          export OF_STATUS_H=110
+          export OF_STATUS_INDENT_LEFT=48
+          export OF_STATUS_INDENT_RIGHT=48
+          export OF_ALLOW_DISABLE_NAVBAR=0
+          export OF_HIDE_NOTCH=1
+          export FOX_USE_BASH_SHELL=1
+          export FOX_ASH_IS_BASH=1
+          export FOX_USE_TAR_BINARY=1
+          export FOX_USE_SED_BINARY=1
+          export FOX_USE_XZ_UTILS=1
+          export FOX_USE_ZSTD_BINARY=1
+          export FOX_USE_LZ4_BINARY=1
+          export OF_ENABLE_LPTOOLS=1
+          export FOX_DELETE_AROMAFM=1
+          export OF_NO_TREBLE_COMPATIBILITY_CHECK=1
+          export OF_PATCH_AVB20=1
+          export FOX_VANILLA_BUILD=1
+
+          source build/envsetup.sh
+
+          if [ "${{ inputs.fox_branch }}" = "14.1" ]; then
+            lunch "twrp_${{ inputs.device_name }}-ap2a-eng"
+          else
+            lunch "twrp_${{ inputs.device_name }}-eng"
+          fi
+
+          mka adbd recoveryimage -j$(nproc --all) 2>&1 | tee ~/build.log
+
+      - name: Collect output files
+        if: success()
+        run: |
+          mkdir -p ~/output
+          cp -v ~/fox/out/target/product/${{ inputs.device_name }}/OrangeFox-*.img ~/output/ 2>/dev/null || true
+          cp -v ~/fox/out/target/product/${{ inputs.device_name }}/OrangeFox-*.zip ~/output/ 2>/dev/null || true
+          cp -v ~/fox/out/target/product/${{ inputs.device_name }}/recovery.img ~/output/ 2>/dev/null || true
+          ls -lh ~/output
+
+      - name: Upload built recovery
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-${{ inputs.device_name }}-build
+          path: ~/output/
+
+      - name: Upload build log (for debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-${{ inputs.device_name }}-log
+          path: ~/build.log
